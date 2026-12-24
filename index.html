@@ -226,6 +226,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px}
     <div class="login-form">
       <div class="login-tabs" id="loginTabs">
         <button data-lt="student" class="on">学生登录</button>
+        <button data-lt="teacher">教师登录</button>
         <button data-lt="admin">管理员登录</button>
       </div>
       <div id="lfStudent">
@@ -234,6 +235,13 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px}
         <div class="login-err" id="loginErr"></div>
         <button class="btn btn-primary login-btn" id="btnStudentLogin">登 录</button>
         <div class="login-tip">学号请向所在班级学习委员获取，初始密码见班级通知。</div>
+      </div>
+      <div id="lfTeacher" hidden>
+        <div class="lf-item"><label>手机号</label><input id="loginPhone" maxlength="11" inputmode="numeric" placeholder="请输入 11 位手机号" autocomplete="username"></div>
+        <div class="lf-item"><label>密码</label><input id="loginTPwd" type="password" maxlength="4" placeholder="手机后四位" autocomplete="current-password"></div>
+        <div class="login-err" id="teacherErr"></div>
+        <button class="btn btn-primary login-btn" id="btnTeacherLogin">教师登录</button>
+        <div class="login-tip">教师账号为手机号，密码为手机后四位。</div>
       </div>
       <div id="lfAdmin" hidden>
         <div class="lf-item"><label>管理密码</label><input id="adminPwd" type="password" maxlength="16" placeholder="请输入管理密码"></div>
@@ -312,7 +320,14 @@ function seedData(){
     {id:uid(),time:t+" 09:35",read:false,target:"all",text:"系统提示：汽修实训室本周维护中，暂停预约。"},
     {id:uid(),time:t+" 08:20",read:false,target:"all",text:"教务通知：临近期末，建议各班提前3天提交下周实训预约。"}
   ];
-  return {version:1,exportedAt:t,rooms:rooms,bookings:bookings,notices:notices,stats:{conflicts:12,served:0}};
+  var teachers=[
+    {phone:"13800001001",name:"刘老师",classes:["24级软件技术1班","24级软件技术2班"]},
+    {phone:"13800001002",name:"陈老师",classes:["24级护理1班"]},
+    {phone:"13800001003",name:"赵老师",classes:["23级机电1班"]},
+    {phone:"13800001004",name:"周老师",classes:["24级学前教育1班"]},
+    {phone:"13800001005",name:"吴老师",classes:["23级大数据会计1班"]}
+  ];
+  return {version:2,exportedAt:t,rooms:rooms,bookings:bookings,notices:notices,teachers:teachers,stats:{conflicts:12,served:0}};
 }
 
 /* ================= 持久化 ================= */
@@ -320,7 +335,7 @@ var DB=null;
 function load(){
   try{
     var raw=localStorage.getItem(STORE_KEY);
-    if(raw){DB=JSON.parse(raw);if(DB&&DB.rooms&&DB.bookings)return;}
+    if(raw){DB=JSON.parse(raw);if(DB&&DB.rooms&&DB.bookings){if(!DB.teachers)DB.teachers=seedData().teachers;return;}}
   }catch(e){}
   DB=seedData();save();
 }
@@ -355,6 +370,7 @@ async function ghPut(db,sha){
   var j=await r.json();return j.content.sha;
 }
 function mergeCloudIntoLocal(db){
+  if(!db.teachers&&DB.teachers)db.teachers=DB.teachers;
   var m={};(DB.notices||[]).forEach(function(n){m[n.id]=n.read;});
   (db.notices||[]).forEach(function(n){if(m[n.id]!==undefined)n.read=m[n.id];});
   db.stats=db.stats||{conflicts:0};db.stats.conflicts=Math.max(db.stats.conflicts||0,(DB.stats&&DB.stats.conflicts)||0);
@@ -472,9 +488,10 @@ var roomById=function(id){for(var i=0;i<DB.rooms.length;i++)if(DB.rooms[i].id===
 
 /* ================= 渲染框架 ================= */
 var role="student", view="rooms", filterStatus="全部", draft={roomId:"",date:"",slots:[]};
-var PAGES=[ ["dashboard","总览看板"],["rooms","实训室目录"],["booking","发起预约"],["mine","我的预约"],["manage","审批中心"],["stats","统计复盘"],["notice","通知中心"],["data","数据管理"] ];
-var ADMIN_ONLY={manage:1,dashboard:1,stats:1,data:1};
+var PAGES=[ ["dashboard","总览看板"],["rooms","实训室目录"],["booking","发起预约"],["mine","我的预约"],["myclasses","我的班级"],["manage","审批中心"],["stats","统计复盘"],["notice","通知中心"],["data","数据管理"] ];
+var ADMIN_ONLY={manage:1,dashboard:1,stats:1,data:1,myclasses:0};
 var STUDENT_ONLY={booking:1,mine:1};
+var TEACHER_ONLY={myclasses:1};
 
 document.getElementById("todayLabel").textContent="今天是 "+fmtDate(todayStr())+" 星期"+weekday(todayStr());
 function renderNav(){
@@ -482,17 +499,26 @@ function renderNav(){
   PAGES.forEach(function(p){
     if(ADMIN_ONLY[p[0]]&&role!=="admin")return;
     if(STUDENT_ONLY[p[0]]&&role!=="student")return;
+    if(TEACHER_ONLY[p[0]]&&role!=="teacher")return;
+    if(role==="teacher"&&(p[0]==="booking"||p[0]==="mine"))return;
     var b=document.createElement("button");
     b.className="nav-item"+(view===p[0]?" active":"");
     b.innerHTML='<span>'+p[1]+'</span>'+badgeHtml(p[0]);
-    b.onclick=function(){view=p[0];render();if(["dashboard","manage","mine","notice","stats"].indexOf(view)>=0)cloudPull();};
+    b.onclick=function(){view=p[0];render();if(["dashboard","manage","mine","myclasses","notice","stats"].indexOf(view)>=0)cloudPull();};
     nav.appendChild(b);
   });
 }
-/* 本人通知可见性：管理员看全部；学生只看全员广播 + 发给自己的（无 target 的旧数据视为广播） */
+/* 本人通知可见性：管理员看全部；学生只看全员广播+发给自己的；教师看全员广播+本班相关（cc 抄送） */
+function teacherOfClass(cls){for(var i=0;i<(DB.teachers||[]).length;i++){var t=DB.teachers[i];if(t.classes.indexOf(cls)>=0)return t;}return null;}
 function noticeVisible(n){
   if(role==="admin")return true;
   if(!n.target||n.target==="all")return true;
+  if(role==="teacher"&&session&&session.phone){
+    if(n.target===session.phone)return true;
+    var cc=n.cc||[];
+    for(var i=0;i<cc.length;i++){if(cc[i]==="teacher:"+session.phone)return true;}
+    return false;
+  }
   return session&&n.target===session.sno;
 }
 /* 本人的预约：学生仅看自己提交的（优先按 sno，旧数据按申请人=学号兼容） */
@@ -502,8 +528,11 @@ function bookingMine(b){
   return b.applicant===session.sno;
 }
 function badgeHtml(v){
-  if(v==="manage"&&role==="admin"){
+  if((v==="manage"&&role==="admin")||(v==="myclasses"&&role==="teacher")){
     var n=DB.bookings.filter(function(b){return b.status==="待审批";}).length;
+    if(v==="myclasses"&&role==="teacher"){
+n=(DB.bookings||[]).filter(function(b){return b.status==="待审批"&&(session&&session.phone)&&((DB.teachers||[]).some(function(x){return x.phone===session.phone&&x.classes.indexOf(b.className)>=0;}));}).length;
+    }
     return n?'<span class="badge">'+n+'</span>':"";
   }
   if(v==="notice"){
@@ -515,14 +544,17 @@ function badgeHtml(v){
 function render(){
   settleStatus();
   if(ADMIN_ONLY[view]&&role!=="admin")view="rooms";
-  if(STUDENT_ONLY[view]&&role!=="student")view="dashboard";
+  if(STUDENT_ONLY[view]&&role!=="student")view="rooms";
+  if(TEACHER_ONLY[view]&&role!=="teacher")view="rooms";
+  if(role==="teacher"&&(view==="booking"||view==="mine"||view==="dashboard"||view==="manage"||view==="stats"||view==="data"))view="myclasses";
   renderNav();
   renderRoleArea();
-  var titles={dashboard:"总览看板",rooms:"实训室目录",booking:"发起预约",mine:"我的预约",manage:"审批中心",stats:"统计复盘",notice:"通知中心",data:"数据管理"};
-  document.getElementById("pageTitle").textContent=(role==="admin"?"【管理员】":"")+titles[view];
+  var titles={dashboard:"总览看板",rooms:"实训室目录",booking:"发起预约",mine:"我的预约",myclasses:"我的班级",manage:"审批中心",stats:"统计复盘",notice:"通知中心",data:"数据管理"};
+  var prefix=role==="admin"?"【管理员】":(role==="teacher"?"【教师】":"");
+  document.getElementById("pageTitle").textContent=prefix+titles[view];
   var c=document.getElementById("content");
   c.innerHTML="";
-  ({dashboard:vDashboard,rooms:vRooms,booking:vBooking,mine:vMine,manage:vManage,stats:vStats,notice:vNotice,data:vData})[view](c);
+  ({dashboard:vDashboard,rooms:vRooms,booking:vBooking,mine:vMine,myclasses:vMyClasses,manage:vManage,stats:vStats,notice:vNotice,data:vData})[view](c);
 }
 
 /* ================= 视图：总览 ================= */
@@ -754,6 +786,27 @@ function vMine(c){
   wrap.querySelector("#mineStatus").onchange=rerender;
   rerender();
 }
+/* ================= 视图：我的班级（教师） ================= */
+function vMyClasses(c){
+  var wrap=document.createElement("div");
+  var t=(DB.teachers||[]).filter(function(x){return x.phone===session.phone;})[0];
+  var pool=(DB.bookings||[]).filter(function(b){return t&&t.classes.indexOf(b.className)>=0;})
+    .sort(function(a,b){return a.createdAt<b.createdAt?1:-1;});
+  wrap.innerHTML='<div class="card" style="padding:18px 20px">'+
+    '<div class="section-title">我的班级预约 <span class="hint">'+esc((t?t.name:"教师")+' · 负责班级：'+(t?t.classes.join("、"):"")+' · 可审批本班学生的预约')+'</span></div>'+
+    '<table class="tbl"><thead><tr><th>提交时间</th><th>日期 / 时段</th><th>班级</th><th>申请人</th><th>用途 / 人数</th><th>状态</th><th>操作</th></tr></thead><tbody id="mcBody"></tbody></table></div>';
+  c.appendChild(wrap);
+  wrap.querySelector("#mcBody").innerHTML=pool.length?pool.map(function(b){
+    var r=roomById(b.roomId),act="";
+    if(b.status==="待审批")act='<button class="btn btn-sm btn-primary" onclick="decide(\''+b.id+'\',1)">通过</button> <button class="btn btn-sm btn-danger" onclick="decide(\''+b.id+'\',0)">驳回</button>';
+    else if(b.status==="已通过"&&b.date>=todayStr())act='<button class="btn btn-sm btn-danger" onclick="decide(\''+b.id+'\',0)">撤销</button>';
+    return '<tr><td class="muted">'+esc(b.createdAt)+'</td><td><b>'+fmtDate(b.date)+'</b> 周'+weekday(b.date)+'<div class="muted">'+slotNames(b.slots)+'</div></td>'+
+    '<td>'+esc(b.className)+'</td><td>'+esc(b.applicant)+'</td>'+
+    '<td>'+esc(b.purpose)+'<div class="muted">'+b.headcount+' 人</div></td>'+
+    '<td><span class="tag tag-'+STATUS[b.status]+'">'+b.status+'</span>'+(b.reason?'<div class="muted" style="color:var(--red)">'+esc(b.reason)+'</div>':"")+'</td><td>'+act+'</td></tr>';
+  }).join(""):'<tr><td colspan="7"><div class="empty">本班暂无预约记录</div></td></tr>';
+}
+
 window.cancelBK=function(id){
   var b=null;DB.bookings.forEach(function(x){if(x.id===id)b=x;});
   if(!b)return;
@@ -794,6 +847,10 @@ function vManage(c){
 window.decide=function(id,ok){
   var b=null;DB.bookings.forEach(function(x){if(x.id===id)b=x;});
   if(!b){toast("该预约不存在或已被其他管理员处理，即将刷新","err");render();cloudPull();return;}
+  if(role==="teacher"){
+    var t=(DB.teachers||[]).filter(function(x){return x.phone===session.phone;})[0];
+    if(!t||t.classes.indexOf(b.className)<0){toast("该预约不属于您的班级，仅可审批本班学生的预约","err");render();return;}
+  }
   if(b.status!=="待审批"&&!(b.status==="已通过"&&!ok)){toast("该预约不在可操作状态，可能已被其他端处理","err");render();return;}
   if(!ok)return openRejectModal(b);
   // ---- 通过：二次冲突校验（防止审批积压期间他人已通过同场地同时段）----
@@ -802,9 +859,11 @@ window.decide=function(id,ok){
   if(conflictSlot.length){toast("无法通过：该场地此时段已被另一个预约先通过（"+slotNames(conflictSlot)+"），同场地同时段只能放行一个，请选择驳回","err");return;}
   var room=roomById(b.roomId);
   if(room.status!=="可用"||b.headcount>room.capacity){toast("无法通过：实训室状态或人数已不满足条件，请驳回并告知申请人改约","err");return;}
-  b.status="已通过";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();b.reason="";
+  var tch=teacherOfClass(b.className);
+  b.status="已通过";b.decidedBy=role==="teacher"?(tch?tch.name:"教师"):"管理员";b.decidedAt=todayStr()+" "+nowTime();b.reason="";
   var room2=roomById(b.roomId);
-  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已通过。"};
+  var cc=tch?["teacher:"+tch.phone]:[];
+  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",cc:cc,text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已通过。"};
   DB.notices.unshift(nt);
   save();toast("已通过，通知已推送","ok");render();
   cloudUpsert([b],[nt]);
@@ -852,9 +911,11 @@ function openRejectModal(b){
     var reason=ta.value.trim();
     if(!isRevoke&&!reason){m.querySelector("#rejErr").textContent="驳回必须填写原因，便于申请人改期重约";ta.focus();return;}
     m.remove();
-    b.status="已驳回";b.reason=reason||"管理员撤销";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();
+    var tch=teacherOfClass(b.className);
+    b.status="已驳回";b.reason=reason||"管理员撤销";b.decidedBy=role==="teacher"?(tch?tch.name:"教师"):"管理员";b.decidedAt=todayStr()+" "+nowTime();
     var room2=roomById(b.roomId);
-    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已驳回（"+b.reason+"）。"};
+    var cc=tch?["teacher:"+tch.phone]:[];
+    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",cc:cc,text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已驳回（"+b.reason+"）。"};
     DB.notices.unshift(nt);
     save();toast("已驳回，通知已推送","ok");render();
     cloudUpsert([b],[nt]);
@@ -919,7 +980,7 @@ function vNotice(c){
   var wrap=document.createElement("div");
   var list=DB.notices.filter(noticeVisible);
   wrap.innerHTML='<div class="card">'+
-    '<div class="section-title" style="padding:16px 20px 0">通知中心 <span class="hint">'+(role==="admin"?"全部通知（含各学生申请与结果）":"仅显示与您相关的通知")+'</span>'+
+    '<div class="section-title" style="padding:16px 20px 0">通知中心 <span class="hint">'+(role==="admin"?"全部通知（含各学生申请与结果）":(role==="teacher"?"本班相关通知与系统广播":"仅显示与您相关的通知"))+'</span>'+
     '<button class="btn btn-sm" style="margin-left:auto" onclick="readAll()">全部标为已读</button></div>'+
     '<div id="noticeList">'+(list.length?list.map(function(n){
       return '<div class="notice-item'+(n.read?"":" unread")+'" onclick="readOne(\''+n.id+'\')"><span class="dot'+(n.read?" read":"")+'"></span><div><div class="nt">'+esc(n.text)+'</div><div class="notice-time">'+esc(n.time)+'</div></div></div>';
@@ -961,7 +1022,7 @@ function vData(c){
         j.rooms.forEach(function(r){["id","name","capacity","status"].forEach(function(k){if(r[k]==null)throw new Error("实训室字段缺失："+k);});});
         j.bookings.forEach(function(b){["id","roomId","date","slots","className","applicant","status"].forEach(function(k){if(b[k]==null)throw new Error("预约字段缺失："+k);});});
         if(!confirm("导入将覆盖当前全部数据（当前 "+DB.bookings.length+" 条预约），确认继续？"))return;
-        DB={version:1,rooms:j.rooms,bookings:j.bookings,notices:j.notices||[],stats:j.stats||{conflicts:0}};
+        DB={version:2,rooms:j.rooms,bookings:j.bookings,notices:j.notices||[],teachers:j.teachers||seedData().teachers,stats:j.stats||{conflicts:0}};
         save();toast("导入成功：实训室 "+DB.rooms.length+" 间，预约 "+DB.bookings.length+" 条","ok");render();
         cloudReplace();
       }catch(e){toast("导入失败："+e.message+"（请确认是本系统导出的 JSON 备份）","err");}
@@ -995,37 +1056,41 @@ var ADMIN_PWD="123456";
 var SESSION_KEY="wxny_session_v1", session=null;
 var SNO_RE=/^251708(0[1-9]|[1-9][0-9])$/;   // 学号 25170801–25170899
 function saveSession(){try{sessionStorage.setItem(SESSION_KEY,JSON.stringify(session));}catch(e){}}
-function loadSession(){try{var s=sessionStorage.getItem(SESSION_KEY);if(s){session=JSON.parse(s);role=session.role==="admin"?"admin":"student";}}catch(e){session=null;}}
+function loadSession(){try{var s=sessionStorage.getItem(SESSION_KEY);if(s){session=JSON.parse(s);role=session.role==="admin"?"admin":(session.role==="teacher"?"teacher":"student");}}catch(e){session=null;}}
 function renderRoleArea(){
   var el=document.getElementById("roleArea");
   if(role==="admin"){
     el.innerHTML='<span class="admin-chip">管理员模式</span><button class="btn btn-sm" id="btnLogout">退出登录</button>';
+  }else if(role==="teacher"){
+    var t=(DB.teachers||[]).filter(function(x){return x.phone===session.phone;})[0];
+    el.innerHTML='<span class="user-chip">教师 · '+esc(t?t.name:"")+'</span><button class="btn btn-sm" id="btnLogout">退出登录</button>';
   }else{
     el.innerHTML='<span class="user-chip">学号 '+esc((session&&session.sno)||"")+'</span><button class="btn btn-sm" id="btnLogout">退出登录</button>';
   }
   document.getElementById("btnLogout").onclick=logout;
 }
 function switchLoginTab(t){
-  var isS=t==="student";
+  var map={student:"lfStudent",teacher:"lfTeacher",admin:"lfAdmin"};
   document.querySelectorAll("#loginTabs button").forEach(function(b){b.classList.toggle("on",b.getAttribute("data-lt")===t);});
-  document.getElementById("lfStudent").hidden=!isS;
-  document.getElementById("lfAdmin").hidden=isS;
-  document.getElementById("loginErr").textContent="";
-  document.getElementById("adminErr").textContent="";
-  setTimeout(function(){var f=document.getElementById(isS?"loginSno":"adminPwd");if(f)f.focus();},40);
+  ["lfStudent","lfTeacher","lfAdmin"].forEach(function(id){document.getElementById(id).hidden=true;});
+  document.getElementById(map[t]).hidden=false;
+  ["loginErr","teacherErr","adminErr"].forEach(function(id){document.getElementById(id).textContent="";});
+  setTimeout(function(){var f=document.getElementById(t==="student"?"loginSno":(t==="teacher"?"loginPhone":"adminPwd"));if(f)f.focus();},40);
 }
 function showLogin(){
   document.getElementById("appShell").hidden=true;
   document.getElementById("loginPage").hidden=false;
   document.getElementById("loginSno").value="";
   document.getElementById("loginPwd").value="";
+  document.getElementById("loginPhone").value="";
+  document.getElementById("loginTPwd").value="";
   document.getElementById("adminPwd").value="";
   switchLoginTab("student");
 }
 function enterApp(){
   document.getElementById("loginPage").hidden=true;
   document.getElementById("appShell").hidden=false;
-  view=role==="admin"?"dashboard":"rooms";
+  view=role==="admin"?"dashboard":(role==="teacher"?"myclasses":"rooms");
   render();
   cloudSet("connecting");
   cloudPull();
@@ -1051,6 +1116,19 @@ function adminLogin(){
   session={role:"admin",sno:""};saveSession();role="admin";
   enterApp();toast("登录成功，已进入管理员端","ok");
 }
+function teacherLogin(){
+  var phone=document.getElementById("loginPhone").value.trim();
+  var pwd=document.getElementById("loginTPwd").value;
+  var err=document.getElementById("teacherErr");
+  if(!phone){err.textContent="请输入手机号";return;}
+  if(!/^1\d{10}$/.test(phone)){err.textContent="手机号应为 11 位数字";return;}
+  var t=(DB.teachers||[]).filter(function(x){return x.phone===phone;})[0];
+  if(!t){err.textContent="该手机号未注册为教师账号";return;}
+  if(!pwd){err.textContent="请输入密码";return;}
+  if(pwd!==phone.slice(-4)){err.textContent="密码错误，应为手机后四位";document.getElementById("loginTPwd").value="";document.getElementById("loginTPwd").focus();return;}
+  session={role:"teacher",phone:phone};saveSession();role="teacher";
+  enterApp();toast("登录成功，欢迎 "+t.name+" 老师","ok");
+}
 function logout(){
   try{sessionStorage.removeItem(SESSION_KEY);}catch(e){}
   session=null;role="student";view="rooms";
@@ -1062,9 +1140,12 @@ document.getElementById("loginTabs").addEventListener("click",function(e){
   switchLoginTab(b.getAttribute("data-lt"));
 });
 document.getElementById("btnStudentLogin").onclick=studentLogin;
+document.getElementById("btnTeacherLogin").onclick=teacherLogin;
 document.getElementById("btnAdminSubmit").onclick=adminLogin;
 document.getElementById("loginSno").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();document.getElementById("loginPwd").focus();}};
 document.getElementById("loginPwd").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();studentLogin();}};
+document.getElementById("loginPhone").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();document.getElementById("loginTPwd").focus();}};
+document.getElementById("loginTPwd").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();teacherLogin();}};
 document.getElementById("adminPwd").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();adminLogin();}};
 
 /* ================= 启动 ================= */
