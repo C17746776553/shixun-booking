@@ -353,12 +353,14 @@ var roomById=function(id){for(var i=0;i<DB.rooms.length;i++)if(DB.rooms[i].id===
 var role="student", view="rooms", filterStatus="全部", draft={roomId:"",date:"",slots:[]};
 var PAGES=[ ["dashboard","总览看板"],["rooms","实训室目录"],["booking","发起预约"],["mine","我的预约"],["manage","审批中心"],["stats","统计复盘"],["notice","通知中心"],["data","数据管理"] ];
 var ADMIN_ONLY={manage:1,dashboard:1};
+var STUDENT_ONLY={booking:1,mine:1};
 
 document.getElementById("todayLabel").textContent="今天是 "+fmtDate(todayStr())+" 星期"+weekday(todayStr());
 function renderNav(){
   var nav=document.getElementById("nav");nav.innerHTML="";
   PAGES.forEach(function(p){
     if(ADMIN_ONLY[p[0]]&&role!=="admin")return;
+    if(STUDENT_ONLY[p[0]]&&role!=="student")return;
     var b=document.createElement("button");
     b.className="nav-item"+(view===p[0]?" active":"");
     b.innerHTML='<span>'+p[1]+'</span>'+badgeHtml(p[0]);
@@ -380,6 +382,7 @@ function badgeHtml(v){
 function render(){
   settleStatus();
   if(ADMIN_ONLY[view]&&role!=="admin")view="rooms";
+  if(STUDENT_ONLY[view]&&role!=="student")view="dashboard";
   renderNav();
   renderRoleArea();
   var titles={dashboard:"总览看板",rooms:"实训室目录",booking:"发起预约",mine:"我的预约",manage:"审批中心",stats:"统计复盘",notice:"通知中心",data:"数据管理"};
@@ -409,7 +412,7 @@ function vDashboard(c){
   '</div>'+
   '<div class="card" style="padding:18px 20px;margin-bottom:18px">'+
     '<div class="section-title">最近日程 <span class="hint">已通过 / 待审批 · 按时间排序</span>'+
-      '<button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="goBooking()">＋ 发起预约</button></div>'+
+      (role==="student"?'<button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="goBooking()">＋ 发起预约</button>':'<span class="muted" style="margin-left:auto">待办单据请到「审批中心」处理</span>')+'</div>'+
     (upcoming.length?('<table class="tbl"><thead><tr><th>日期</th><th>时段</th><th>实训室</th><th>班级 / 用途</th><th>状态</th></tr></thead><tbody>'+
       upcoming.slice(0,8).map(function(b){
         var r=roomById(b.roomId);return '<tr><td><b>'+fmtDate(b.date)+'</b> 周'+weekday(b.date)+'</td><td class="muted">'+slotNames(b.slots)+'</td><td>'+esc(r?r.name:b.roomId)+'</td><td>'+esc(b.className)+'<div class="muted">'+esc(b.purpose)+'</div></td><td><span class="tag tag-'+STATUS[b.status]+'">'+b.status+'</span></td></tr>';
@@ -448,7 +451,8 @@ function vRooms(c){
       return '<div class="room-card'+(r.status!=="可用"?" off":"")+'">'+
         '<div class="room-head"><div class="room-name">'+esc(r.name)+'</div><span class="tag '+(r.status==="可用"?"tag-green":r.status==="维护"?"tag-amber":"tag-gray")+'">'+r.status+'</span></div>'+
         '<div class="room-meta">专业系部：<b>'+esc(r.type)+'</b> · 容纳 <b>'+r.capacity+'</b> 人<br>设备：'+esc(r.equipment)+'<br>位置：'+esc(r.location)+' · 管理员：'+esc(r.manager)+'<br>今日时段占用：<b>'+n+' / 5</b></div>'+
-        '<div class="room-foot"><button class="btn btn-sm'+(r.status==="可用"?" btn-primary":"")+'" '+(r.status!=="可用"?"disabled":"")+' onclick="goBooking(\''+r.id+'\')">预约此室</button>'+
+        '<div class="room-foot">'+
+        (role==="student"?'<button class="btn btn-sm'+(r.status==="可用"?" btn-primary":"")+'" '+(r.status!=="可用"?"disabled":"")+' onclick="goBooking(\''+r.id+'\')">预约此室</button>':'<span class="muted">学生端可发起预约</span>')+
         (r.status==="维护"?'<span class="tag tag-amber">维护中 · 暂停约</span>':r.status==="停用"?'<span class="tag tag-gray">已停用</span>':'')+'</div></div>';
     }).join("")+'</div></div>';
   c.appendChild(wrap);
