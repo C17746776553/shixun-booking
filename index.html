@@ -291,7 +291,7 @@ function seedData(){
     {id:"R9",name:"多媒体阶梯教室",type:"公共教室",capacity:120,equipment:"LED屏·录播系统·音响·无线麦",location:"教学楼E101",manager:"教务处",status:"可用"}
   ];
   var t=todayStr();
-  var classes=["24级软件技术1班","24级软件技术2班","24级护理1班","23级机电1班","24级学前教育1班","23级大数据会计1班"];
+  var classes=["24级软件技术1班","24级软件技术2班","24级软件技术3班","24级护理1班","24级护理2班","23级机电1班","23级机电2班","24级学前教育1班","23级学前教育1班","23级大数据会计1班","23级大数据会计2班"];
   var people=["王同学","李同学","张同学","刘同学","陈同学","杨同学","黄同学","班长-周雨","学委-吴桐"];
   var purposes=["Java程序设计上机实训","基础护理操作练习","单片机应用实训","教育舞蹈排练","会计电算化实训","Web前端课程实训","毕业设计调试","社团技能培训"];
   var bookings=[],notices=[],k;
@@ -320,11 +320,11 @@ function seedData(){
     {id:uid(),time:t+" 08:20",read:false,target:"all",text:"教务通知：临近期末，建议各班提前3天提交下周实训预约。"}
   ];
   var teachers=[
-    {phone:"13800001001",name:"刘老师",classes:["24级软件技术1班","24级软件技术2班"]},
-    {phone:"13800001002",name:"陈老师",classes:["24级护理1班"]},
-    {phone:"13800001003",name:"赵老师",classes:["23级机电1班"]},
-    {phone:"13800001004",name:"周老师",classes:["24级学前教育1班"]},
-    {phone:"13800001005",name:"吴老师",classes:["23级大数据会计1班"]}
+    {phone:"13800001001",name:"刘老师",classes:["24级软件技术1班","24级软件技术2班","24级软件技术3班"]},
+    {phone:"13800001002",name:"陈老师",classes:["24级护理1班","24级护理2班"]},
+    {phone:"13800001003",name:"赵老师",classes:["23级机电1班","23级机电2班"]},
+    {phone:"13800001004",name:"周老师",classes:["24级学前教育1班","23级学前教育1班"]},
+    {phone:"13800001005",name:"吴老师",classes:["23级大数据会计1班","23级大数据会计2班"]}
   ];
   return {version:2,exportedAt:t,rooms:rooms,bookings:bookings,notices:notices,teachers:teachers,stats:{conflicts:12,served:0}};
 }
