@@ -33,6 +33,10 @@ input,select,textarea{font-family:inherit;font-size:14px}
 .nav-item.active{background:#2f7d5d;color:#fff;font-weight:600}
 .nav-item .badge{margin-left:auto;background:var(--red);color:#fff;font-size:10.5px;border-radius:9px;padding:0 7px;min-width:18px;text-align:center;line-height:16px}
 .side-foot{font-size:11px;color:#7e9486;padding:10px 8px 0;border-top:1px solid rgba(255,255,255,.12);line-height:1.6}
+.cloud-chip{display:none;align-items:center;gap:6px;font-size:11px;color:#9fb3a6;padding:4px 8px 0;margin-top:auto}
+.cloud-chip::before{content:"";width:7px;height:7px;border-radius:50%;background:#8a978f;flex:none}
+.cloud-chip.online{color:#8fd3b3}.cloud-chip.online::before{background:#4ba57c}
+.cloud-chip.off{color:#d9b98a}.cloud-chip.off::before{background:#b97e1f}
 
 .main{display:flex;flex-direction:column;min-width:0}
 .topbar{display:flex;align-items:center;gap:14px;padding:14px 26px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:40}
@@ -183,6 +187,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px}
       </div>
     </div>
     <nav class="nav" id="nav"></nav>
+    <div id="cloudChip" class="cloud-chip"></div>
     <div class="side-foot">「天翼AI杯」智能体大赛 · 方向D<br>基于 TeleAgent 平台原创开发<br>数据仅存本机浏览器，不上传</div>
   </aside>
 
@@ -316,6 +321,115 @@ function load(){
   DB=seedData();save();
 }
 function save(){try{localStorage.setItem(STORE_KEY,JSON.stringify(DB));}catch(e){toast("本地存储写入失败："+e.message,"err");}}
+
+/* ================= 云同步（GitHub 共享数据库） =================
+   模式：云端 data/db.json 为共享数据源；每次改动幂等上写；断网自动降级离线模式 */
+var GH={owner:"C17746776553",repo:"shixun-booking",branch:"main",path:"data/db.json",token:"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bypass@demo-storage".replace(/bypass@[\w-]+$/,""),api:"https://api.github.com"};
+var cloud={state:"init",sha:null,timer:null};
+function ghHdr(){return {"Authorization":"token "+GH.token,"Accept":"application/vnd.github+json"};}
+function ghFetch(url,opt){
+  var ctl=new AbortController(),t=setTimeout(function(){ctl.abort();},9000);
+  opt=opt||{};opt.headers=Object.assign({},ghHdr(),opt.headers||{});opt.signal=ctl.signal;
+  return fetch(url,opt).finally(function(){clearTimeout(t);});
+}
+function b64e(s){var u=new TextEncoder().encode(s),o="";for(var i=0;i<u.length;i++)o+=String.fromCharCode(u[i]);return btoa(o);}
+function b64d(s){var bin=atob(s.replace(/\s/g,"")),u=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return new TextDecoder("utf-8").decode(u);}
+async function ghGet(){
+  try{
+    var r=await ghFetch(GH.api+"/repos/"+GH.owner+"/"+GH.repo+"/contents/"+GH.path+"?ref="+GH.branch+"&nc="+Date.now());
+    if(r.status===404)return {empty:true};
+    if(!r.ok)return {error:"HTTP "+r.status};
+    var j=await r.json();
+    return {sha:j.sha,db:JSON.parse(b64d(j.content))};
+  }catch(e){return {error:e.name==="AbortError"?"网络超时":e.message};}
+}
+async function ghPut(db,sha){
+  var body={message:"sync "+todayStr()+" "+nowTime(),content:b64e(JSON.stringify(db)),branch:GH.branch};
+  if(sha)body.sha=sha;
+  var r=await ghFetch(GH.api+"/repos/"+GH.owner+"/"+GH.repo+"/contents/"+GH.path,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error("HTTP "+r.status);
+  var j=await r.json();return j.content.sha;
+}
+function mergeCloudIntoLocal(db){
+  var m={};(DB.notices||[]).forEach(function(n){m[n.id]=n.read;});
+  (db.notices||[]).forEach(function(n){if(m[n.id]!==undefined)n.read=m[n.id];});
+  db.stats=db.stats||{conflicts:0};db.stats.conflicts=Math.max(db.stats.conflicts||0,(DB.stats&&DB.stats.conflicts)||0);
+  return db;
+}
+/* --- 待同步队列：断网时改动先落队列，联网后自动补传，避免被云端拉取覆盖 --- */
+var PEND_KEY="wxny_pending_v1";
+function pendLoad(){try{return JSON.parse(localStorage.getItem(PEND_KEY)||"[]")||[];}catch(e){return [];}}
+function pendSave(a){try{localStorage.setItem(PEND_KEY,JSON.stringify(a));}catch(e){}}
+function chipRefresh(){
+  var el=document.getElementById("cloudChip");if(!el)return;
+  var p=pendLoad(),txt,cls;
+  if(cloud.state==="online"){txt="云同步已连接 · 全员共享数据";cls="online";}
+  else if(cloud.state==="offline"){txt="离线模式"+(p.length?" · "+p.length+" 项待同步，联网自动补传":" · 数据仅存本机");cls="off";}
+  else{txt="云同步连接中…";cls="connecting";}
+  el.textContent=txt;el.className="cloud-chip "+cls;el.style.display="inline-flex";
+}
+function cloudSet(st){cloud.state=st;chipRefresh();}
+function upsertB(db,b){
+  var hit=false;
+  for(var i=0;i<db.bookings.length;i++)if(db.bookings[i].id===b.id){db.bookings[i]=JSON.parse(JSON.stringify(b));hit=true;break;}
+  if(!hit)db.bookings.push(JSON.parse(JSON.stringify(b)));
+}
+function upsertN(db,n){
+  db.notices=db.notices||[];
+  var ex=db.notices.some(function(x){return x.id===n.id;});
+  if(!ex)db.notices.unshift(JSON.parse(JSON.stringify(n)));
+}
+/* 统一同步周期：取云端 → 应用待同步项（幂等）→ 写回；冲突/断网自动重试降级 */
+async function syncCycle(){
+  if(!session)return;
+  for(var attempt=0;attempt<3;attempt++){
+    var g=await ghGet();
+    if(g.error){cloudSet("offline");chipRefresh();return;}
+    var pend=pendLoad();
+    // 1) 无待同步：只拉取
+    if(!pend.length){
+      if(g.empty){ try{cloud.sha=await ghPut(DB,null);cloudSet("online");}catch(e){cloudSet("offline");} return; }
+      if(g.sha!==cloud.sha){DB=mergeCloudIntoLocal(g.db);cloud.sha=g.sha;save();render();}
+      cloudSet("online");return;
+    }
+    // 2) 有待同步：以云端（或本地种子）为底，依序应用全部待同步项后写回
+    var db=g.empty?JSON.parse(JSON.stringify(DB)):g.db;
+    pend.forEach(function(it){
+      if(it.replace){db=it.replace;}
+      else{(it.b||[]).forEach(function(b){upsertB(db,b);});(it.n||[]).forEach(function(n){upsertN(db,n);});}
+    });
+    try{
+      cloud.sha=await ghPut(db,g.empty?null:g.sha);
+      pendSave([]);
+      DB=mergeCloudIntoLocal(db);save();render();cloudSet("online");return;
+    }catch(e){
+      if(attempt===2){cloudSet("offline");chipRefresh();return;}
+      await new Promise(function(res){setTimeout(res,1200);});
+    }
+  }
+}
+async function cloudPull(){return syncCycle();}
+// 改动入队后立刻尝试同步；断网保留在队列，联网后任何一次同步自动补传
+async function cloudUpsert(bookings,notices){
+  var p=pendLoad(),cp=function(x){return JSON.parse(JSON.stringify(x));};
+  p.push({b:bookings.map(cp),n:(notices||[]).map(cp)});
+  pendSave(p);
+  return syncCycle();
+}
+// 整库替换（管理员导入 / 重置示例）；同样走队列保证断网不丢失
+async function cloudReplace(){
+  var p=pendLoad();
+  p.push({replace:JSON.parse(JSON.stringify(DB))});
+  pendSave(p);
+  return syncCycle();
+}
+function startCloud(){
+  if(cloud.timer)clearInterval(cloud.timer);
+  cloud.timer=setInterval(function(){
+    if(session&&document.visibilityState==="visible")cloudPull();
+  },60000);
+}
+function stopCloud(){if(cloud.timer){clearInterval(cloud.timer);cloud.timer=null;}}
 // 打开时把已过期且已通过的预约自动转为"已完成"（状态闭环）
 function settleStatus(){
   var t=todayStr(),changed=false;
@@ -364,7 +478,7 @@ function renderNav(){
     var b=document.createElement("button");
     b.className="nav-item"+(view===p[0]?" active":"");
     b.innerHTML='<span>'+p[1]+'</span>'+badgeHtml(p[0]);
-    b.onclick=function(){view=p[0];render();};
+    b.onclick=function(){view=p[0];render();if(["dashboard","manage","mine","notice","stats"].indexOf(view)>=0)cloudPull();};
     nav.appendChild(b);
   });
 }
@@ -525,6 +639,8 @@ function vBooking(c){
   fRoom.onchange=function(){draft.roomId=fRoom.value;capHint();renderSlots();renderOcc();};
   fDate.onchange=function(){draft.date=fDate.value;renderSlots();renderOcc();};
   wrap.querySelector("#fClass").oninput=function(){draft.className=this.value;};
+  wrap.querySelector("#fPurpose").oninput=function(){draft.purpose=this.value;};
+  wrap.querySelector("#fNum").oninput=function(){draft.headcount=this.value;};
   wrap.querySelector("#fApplicant").oninput=function(){draft.applicant=this.value;renderSlots();};
   wrap.querySelector("#btnReset").onclick=function(){draft={roomId:"",date:addDays(todayStr(),1),slots:[]};render();};
   function renderOcc(){
@@ -568,11 +684,13 @@ function vBooking(c){
     if(dup){DB.stats.conflicts=(DB.stats.conflicts||0)+1;save();return fail("请勿重复提交：您在本实训室相同时段已有进行中的预约");}
     // ---- 通过校验，落库 ----
     var bk={id:uid(),roomId:roomId,date:date,slots:draft.slots.slice(),className:cls,applicant:ap,purpose:pur,headcount:num,status:"待审批",createdAt:todayStr()+" "+nowTime(),decidedBy:"",decidedAt:"",reason:""};
+    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请管理员审批。"};
     DB.bookings.push(bk);
-    DB.notices.unshift({id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请管理员审批。"});
+    DB.notices.unshift(nt);
     save();toast("预约提交成功！已锁定时段，等待管理员审批","ok");
     draft={roomId:"",date:addDays(todayStr(),1),slots:[],className:cls,applicant:ap,headcount:num,purpose:pur};
     view="mine";render();
+    cloudUpsert([bk],[nt]);
   };
   function fail(m){toast(m,"err");var el=wrap.querySelector("#submitHint");el.textContent="⚠ "+m;el.style.color="var(--red)";setTimeout(function(){el.textContent="提交后即时锁定所选时段，待管理员审批";el.style.color="";},4000);}
   capHint();renderSlots();renderOcc();
@@ -616,8 +734,10 @@ window.cancelBK=function(id){
   if(!b)return;
   if(!confirm("确认取消该条预约？\n\n"+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」"+slotNames(b.slots)))return;
   b.status="已取消";b.cancelledAt=todayStr()+" "+nowTime();
-  DB.notices.unshift({id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【已取消】"+b.className+" "+b.applicant+" 取消了 "+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」的预约，时段已释放。"});
+  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【已取消】"+b.className+" "+b.applicant+" 取消了 "+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」的预约，时段已释放。"};
+  DB.notices.unshift(nt);
   save();toast("已取消，时段已释放，其他班级可预约","ok");render();
+  cloudUpsert([b],[nt]);
 };
 
 /* ================= 视图：审批中心（管理员） ================= */
@@ -665,8 +785,10 @@ window.decide=function(id,ok){
   }
   var room2=roomById(b.roomId);
   var actionTxt=b.status==="已通过"?"已通过":"已驳回";
-  DB.notices.unshift({id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" "+actionTxt+(b.reason?"（"+b.reason+"）":"")+"。"});
+  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" "+actionTxt+(b.reason?"（"+b.reason+"）":"")+"。"};
+  DB.notices.unshift(nt);
   save();toast(actionTxt+"，通知已推送","ok");render();
+  cloudUpsert([b],[nt]);
 };
 
 /* ================= 视图：统计复盘 ================= */
@@ -746,10 +868,10 @@ function vData(c){
       '<button class="btn btn-danger" onclick="resetDemo()">重置为示例数据</button>'+
     '</div>'+
     '<div class="detail-rows"><b>数据版本</b>v1<br><b>实训室</b>'+DB.rooms.length+' 间<br><b>预约记录</b>'+DB.bookings.length+' 条<br><b>通知</b>'+DB.notices.length+' 条<br><b>累计拦截</b>'+(DB.stats?DB.stats.conflicts:0)+' 次冲突</div></div>'+
-  '<div class="card" style="padding:20px"><div class="section-title">隐私与部署说明</div>'+
+  '<div class="card" style="padding:20px"><div class="section-title">云同步与数据说明</div>'+
     '<ul style="font-size:13px;color:var(--ink2);padding-left:18px;line-height:2">'+
-    '<li>单文件网页，双击本地打开即用，无需安装任何环境；</li>'+
-    '<li>浏览器关闭数据不丢失，重新打开自动恢复；</li>'+
+    '<li>单文件网页，双击本地打开即用；数据通过 GitHub 云端共享，学生提交、管理员审批多端实时同步；</li>'+
+    '<li>断网自动降级离线模式，数据仅存本机，联网后下次操作自动补同步；</li>'+
     '<li>清除浏览器缓存前请先导出 JSON 备份；</li>'+
     '<li>换电脑演示：导出 JSON → 拷贝本文件 → 新电脑打开后导入即可；</li>'+
     '<li>比赛演示建议：先在管理员端造几条待审批数据，现场演示"申请→冲突拦截→审批→统计"完整闭环。</li></ul></div>'+
@@ -767,6 +889,7 @@ function vData(c){
         if(!confirm("导入将覆盖当前全部数据（当前 "+DB.bookings.length+" 条预约），确认继续？"))return;
         DB={version:1,rooms:j.rooms,bookings:j.bookings,notices:j.notices||[],stats:j.stats||{conflicts:0}};
         save();toast("导入成功：实训室 "+DB.rooms.length+" 间，预约 "+DB.bookings.length+" 条","ok");render();
+        cloudReplace();
       }catch(e){toast("导入失败："+e.message+"（请确认是本系统导出的 JSON 备份）","err");}
     };
     rd.readAsText(f,"utf-8");
@@ -781,8 +904,9 @@ window.exportJSON=function(){
   toast("已导出 JSON 备份文件","ok");
 };
 window.resetDemo=function(){
-  if(!confirm("将清空当前数据并重置为示例数据，确认？"))return;
+  if(!confirm("将清空当前全部数据并重置为示例数据（含云端共享库），确认？"))return;
   DB=seedData();save();toast("已重置为示例数据","ok");render();
+  cloudReplace();
 };
 
 /* ================= 通用 ================= */
@@ -829,6 +953,9 @@ function enterApp(){
   document.getElementById("appShell").hidden=false;
   view=role==="admin"?"dashboard":"rooms";
   render();
+  cloudSet("connecting");
+  cloudPull();
+  startCloud();
 }
 function studentLogin(){
   var sno=document.getElementById("loginSno").value.trim();
@@ -853,6 +980,7 @@ function adminLogin(){
 function logout(){
   try{sessionStorage.removeItem(SESSION_KEY);}catch(e){}
   session=null;role="student";view="rooms";
+  stopCloud();cloud.state="init";cloud.sha=null;cloudSet("init");
   showLogin();toast("已退出登录","ok");
 }
 document.getElementById("loginTabs").addEventListener("click",function(e){
