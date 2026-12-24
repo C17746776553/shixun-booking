@@ -305,8 +305,8 @@ function seedData(){
   }
   function r1Free(r){return r.capacity;}
   notices=[
-    {id:uid(),time:t+" 09:35",read:false,text:"系统提示：汽修实训室本周维护中，暂停预约。"},
-    {id:uid(),time:t+" 08:20",read:false,text:"教务通知：临近期末，建议各班提前3天提交下周实训预约。"}
+    {id:uid(),time:t+" 09:35",read:false,target:"all",text:"系统提示：汽修实训室本周维护中，暂停预约。"},
+    {id:uid(),time:t+" 08:20",read:false,target:"all",text:"教务通知：临近期末，建议各班提前3天提交下周实训预约。"}
   ];
   return {version:1,exportedAt:t,rooms:rooms,bookings:bookings,notices:notices,stats:{conflicts:12,served:0}};
 }
@@ -408,20 +408,23 @@ async function syncCycle(){
     }
   }
 }
-async function cloudPull(){return syncCycle();}
+/* 同步串行队列：所有云端操作排队执行，避免并发读写互相覆盖（409 冲突/旧数据回滚） */
+var syncQ=Promise.resolve();
+function enqueueSync(){syncQ=syncQ.then(syncCycle).catch(function(){});return syncQ;}
+async function cloudPull(){return enqueueSync();}
 // 改动入队后立刻尝试同步；断网保留在队列，联网后任何一次同步自动补传
 async function cloudUpsert(bookings,notices){
   var p=pendLoad(),cp=function(x){return JSON.parse(JSON.stringify(x));};
   p.push({b:bookings.map(cp),n:(notices||[]).map(cp)});
   pendSave(p);
-  return syncCycle();
+  return enqueueSync();
 }
 // 整库替换（管理员导入 / 重置示例）；同样走队列保证断网不丢失
 async function cloudReplace(){
   var p=pendLoad();
   p.push({replace:JSON.parse(JSON.stringify(DB))});
   pendSave(p);
-  return syncCycle();
+  return enqueueSync();
 }
 function startCloud(){
   if(cloud.timer)clearInterval(cloud.timer);
@@ -482,13 +485,25 @@ function renderNav(){
     nav.appendChild(b);
   });
 }
+/* 本人通知可见性：管理员看全部；学生只看全员广播 + 发给自己的（无 target 的旧数据视为广播） */
+function noticeVisible(n){
+  if(role==="admin")return true;
+  if(!n.target||n.target==="all")return true;
+  return session&&n.target===session.sno;
+}
+/* 本人的预约：学生仅看自己提交的（优先按 sno，旧数据按申请人=学号兼容） */
+function bookingMine(b){
+  if(role==="admin"||!session||!session.sno)return false;
+  if(b.sno)return b.sno===session.sno;
+  return b.applicant===session.sno;
+}
 function badgeHtml(v){
   if(v==="manage"&&role==="admin"){
     var n=DB.bookings.filter(function(b){return b.status==="待审批";}).length;
     return n?'<span class="badge">'+n+'</span>':"";
   }
   if(v==="notice"){
-    var un=DB.notices.filter(function(x){return !x.read;}).length;
+    var un=DB.notices.filter(noticeVisible).filter(function(x){return !x.read;}).length;
     return un?'<span class="badge">'+un+'</span>':"";
   }
   return "";
@@ -581,6 +596,7 @@ window.goBooking=goBooking;
 function vBooking(c){
   var wrap=document.createElement("div");
   if(!draft.date)draft.date=addDays(todayStr(),1);
+  if(role==="student"&&session&&session.sno&&!draft.applicant)draft.applicant=session.sno;
   wrap.innerHTML=
   '<div class="card" style="padding:20px 22px">'+
     '<div class="section-title">填写预约单 <span class="hint">带 <span style="color:var(--red)">*</span> 为必填，提交时自动校验冲突</span></div>'+
@@ -589,7 +605,7 @@ function vBooking(c){
         DB.rooms.filter(function(r){return r.status==="可用";}).map(function(r){return '<option value="'+r.id+'"'+(draft.roomId===r.id?" selected":"")+'>'+esc(r.name)+'（容纳'+r.capacity+'人 · '+esc(r.type)+'）</option>';}).join("")+'</select></div>'+
       '<div class="form-item"><label>预约日期 <span class="req">*</span> <span class="muted">（明日起 14 天内）</span></label><input type="date" id="fDate" min="'+addDays(todayStr(),1)+'" max="'+addDays(todayStr(),14)+'" value="'+draft.date+'"></div>'+
       '<div class="form-item"><label>班级 <span class="req">*</span></label><input id="fClass" placeholder="如：24级软件技术1班" value="'+esc(draft.className||"")+'"></div>'+
-      '<div class="form-item"><label>申请人 <span class="req">*</span></label><input id="fApplicant" placeholder="如：班长-周雨" value="'+esc(draft.applicant||"")+'"></div>'+
+      '<div class="form-item"><label>申请人 <span class="req">*</span> <span class="muted">（学生默认为本人学号，可改为姓名）</span></label><input id="fApplicant" placeholder="如：班长-周雨" value="'+esc(draft.applicant||"")+'"></div>'+
       '<div class="form-item"><label>使用人数 <span class="req">*</span> <span class="muted" id="capHint"></span></label><input type="number" id="fNum" min="1" placeholder="不超过实训室容量" value="'+(draft.headcount||"")+'"></div>'+
       '<div class="form-item"><label>用途说明 <span class="req">*</span></label><input id="fPurpose" placeholder="如：Java程序设计上机实训" value="'+esc(draft.purpose||"")+'"></div>'+
       '<div class="form-item full"><label>选择时段 <span class="req">*</span>（可多选，已占用时段不可选；<span style="color:var(--blue)">★蓝色边框</span>为本班/本人已有预约）</label><div class="slot-grid" id="slotGrid"></div>'+
@@ -683,8 +699,8 @@ function vBooking(c){
     var dup=DB.bookings.some(function(b){return b.roomId===roomId&&b.date===date&&b.applicant===ap&&(b.status==="待审批"||b.status==="已通过")&&b.slots.some(function(s){return draft.slots.indexOf(s)>=0;});});
     if(dup){DB.stats.conflicts=(DB.stats.conflicts||0)+1;save();return fail("请勿重复提交：您在本实训室相同时段已有进行中的预约");}
     // ---- 通过校验，落库 ----
-    var bk={id:uid(),roomId:roomId,date:date,slots:draft.slots.slice(),className:cls,applicant:ap,purpose:pur,headcount:num,status:"待审批",createdAt:todayStr()+" "+nowTime(),decidedBy:"",decidedAt:"",reason:""};
-    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请管理员审批。"};
+    var bk={id:uid(),sno:(role==="student"&&session)?session.sno:"",roomId:roomId,date:date,slots:draft.slots.slice(),className:cls,applicant:ap,purpose:pur,headcount:num,status:"待审批",createdAt:todayStr()+" "+nowTime(),decidedBy:"",decidedAt:"",reason:""};
+    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:"admin",text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请管理员审批。"};
     DB.bookings.push(bk);
     DB.notices.unshift(nt);
     save();toast("预约提交成功！已锁定时段，等待管理员审批","ok");
@@ -699,17 +715,22 @@ function vBooking(c){
 /* ================= 视图：我的预约 ================= */
 function vMine(c){
   var wrap=document.createElement("div");
-  var mine=DB.bookings.filter(function(b){return b.applicant===draft.applicant||(!draft.applicant&&false);});
-  // 演示视角：全部预约按申请人列；学生端默认展示全部中本人相关的（演示环境无登录，列出全部并支持按申请人筛选）
+  var pool=DB.bookings.filter(bookingMine);
+  if(role==="student"&&session&&!pool.length){
+    wrap.innerHTML='<div class="card" style="padding:18px 20px">'+
+      '<div class="section-title">我的预约 <span class="hint">仅展示本人提交的预约</span></div>'+
+      '<div class="empty">您还没有预约记录<br><span class="muted">点击左侧「发起预约」提交第一条，审批结果会推送到通知中心</span></div></div>';
+    c.appendChild(wrap);return;
+  }
   wrap.innerHTML='<div class="card" style="padding:18px 20px">'+
-    '<div class="section-title">预约记录 <span class="hint">状态闭环：待审批 → 已通过 / 已驳回 → 已完成 / 已取消</span></div>'+
-    '<div class="filters"><input id="mineSearch" placeholder="搜索 班级 / 申请人 / 实训室 / 用途" style="width:240px">'+
+    '<div class="section-title">我的预约 <span class="hint">仅展示本人提交的预约 · 状态闭环：待审批 → 已通过 / 已驳回 → 已完成 / 已取消</span></div>'+
+    '<div class="filters"><input id="mineSearch" placeholder="搜索 用途 / 实训室 / 状态" style="width:240px">'+
     '<select id="mineStatus"><option>全部</option><option>待审批</option><option>已通过</option><option>已驳回</option><option>已完成</option><option>已取消</option></select></div>'+
-    '<table class="tbl"><thead><tr><th>日期</th><th>时段</th><th>实训室</th><th>班级 / 申请人</th><th>用途 / 人数</th><th>状态</th><th>操作</th></tr></thead><tbody id="mineBody"></tbody></table></div>';
+    '<table class="tbl"><thead><tr><th>日期</th><th>时段</th><th>实训室</th><th>用途 / 人数</th><th>状态</th><th>操作</th></tr></thead><tbody id="mineBody"></tbody></table></div>';
   c.appendChild(wrap);
   function rerender(){
     var kw=wrap.querySelector("#mineSearch").value.trim(),stt=wrap.querySelector("#mineStatus").value;
-    var list=DB.bookings.filter(function(b){
+    var list=pool.filter(function(b){
       if(stt!=="全部"&&b.status!==stt)return false;
       if(!kw)return true;
       var r=roomById(b.roomId);
@@ -719,11 +740,11 @@ function vMine(c){
       var r=roomById(b.roomId),t=todayStr();
       var canCancel=(b.status==="待审批"||b.status==="已通过")&&b.date>=t;
       return '<tr><td><b>'+fmtDate(b.date)+'</b> <span class="muted">周'+weekday(b.date)+'</span></td><td class="muted">'+slotNames(b.slots)+'</td>'+
-      '<td>'+esc(r?r.name:"-")+'</td><td>'+esc(b.className)+'<div class="muted">'+esc(b.applicant)+'</div></td>'+
-      '<td>'+esc(b.purpose)+'<div class="muted">'+b.headcount+' 人</div></td>'+
+      '<td>'+esc(r?r.name:"-")+'</td>'+
+      '<td>'+esc(b.purpose)+'<div class="muted">'+b.headcount+' 人 · '+esc(b.className)+'</div></td>'+
       '<td><span class="tag tag-'+STATUS[b.status]+'">'+b.status+'</span>'+(b.reason?'<div class="muted" style="color:var(--red)">驳回原因：'+esc(b.reason)+'</div>':"")+'</td>'+
       '<td>'+(canCancel?'<button class="btn btn-sm btn-danger" onclick="cancelBK(\''+b.id+'\')">取消</button>':'<span class="muted">—</span>')+'</td></tr>';
-    }).join(""):'<tr><td colspan="7"><div class="empty">没有符合条件的预约记录</div></td></tr>';
+    }).join(""):'<tr><td colspan="6"><div class="empty">没有符合条件的预约记录</div></td></tr>';
   }
   wrap.querySelector("#mineSearch").oninput=rerender;
   wrap.querySelector("#mineStatus").onchange=rerender;
@@ -732,9 +753,10 @@ function vMine(c){
 window.cancelBK=function(id){
   var b=null;DB.bookings.forEach(function(x){if(x.id===id)b=x;});
   if(!b)return;
+  if(!bookingMine(b)){toast("只能取消本人提交的预约","err");return;}
   if(!confirm("确认取消该条预约？\n\n"+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」"+slotNames(b.slots)))return;
   b.status="已取消";b.cancelledAt=todayStr()+" "+nowTime();
-  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【已取消】"+b.className+" "+b.applicant+" 取消了 "+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」的预约，时段已释放。"};
+  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",text:"【已取消】"+b.className+" "+b.applicant+" 取消了 "+fmtDate(b.date)+"「"+roomById(b.roomId).name+"」的预约，时段已释放。"};
   DB.notices.unshift(nt);
   save();toast("已取消，时段已释放，其他班级可预约","ok");render();
   cloudUpsert([b],[nt]);
@@ -767,29 +789,51 @@ function vManage(c){
 }
 window.decide=function(id,ok){
   var b=null;DB.bookings.forEach(function(x){if(x.id===id)b=x;});
-  if(!b)return;
-  if(b.status!=="待审批"&&!(b.status==="已通过"&&!ok)){toast("该预约不在可操作状态","err");return;}
-  if(ok){
-    // 审批时二次冲突校验（防止审批积压期间他人已通过同场地同时段）
-    var occ=occupied(b.roomId,b.date);
-    var conflictSlot=b.slots.filter(function(s){return occ[s]&&occ[s][0].id!==b.id&&occ[s][0].status==="已通过";});
-    if(conflictSlot.length){toast("无法通过："+"该场地此时段已被另一个预约先通过（"+slotNames(conflictSlot)+"），同场地同时段只能放行一个，请选择驳回","err");return;}
-    var room=roomById(b.roomId);
-    if(room.status!=="可用"||b.headcount>room.capacity){toast("无法通过：实训室状态或人数已不满足条件，请驳回并告知申请人改约","err");return;}
-    b.status="已通过";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();b.reason="";
-  }else{
-    var reason=prompt("请输入驳回/撤销原因（将通知申请人）：","")||"";
-    if(reason===null)return;
-    if(b.status==="待审批"&&reason.trim()===""){toast("驳回需填写原因，便于申请人改约","err");return;}
-    b.status="已驳回";b.reason=reason||"管理员撤销";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();
-  }
+  if(!b){toast("该预约不存在或已被其他管理员处理，即将刷新","err");render();cloudPull();return;}
+  if(b.status!=="待审批"&&!(b.status==="已通过"&&!ok)){toast("该预约不在可操作状态，可能已被其他端处理","err");render();return;}
+  if(!ok)return openRejectModal(b);
+  // ---- 通过：二次冲突校验（防止审批积压期间他人已通过同场地同时段）----
+  var occ=occupied(b.roomId,b.date);
+  var conflictSlot=b.slots.filter(function(s){return occ[s]&&occ[s][0].id!==b.id&&occ[s][0].status==="已通过";});
+  if(conflictSlot.length){toast("无法通过：该场地此时段已被另一个预约先通过（"+slotNames(conflictSlot)+"），同场地同时段只能放行一个，请选择驳回","err");return;}
+  var room=roomById(b.roomId);
+  if(room.status!=="可用"||b.headcount>room.capacity){toast("无法通过：实训室状态或人数已不满足条件，请驳回并告知申请人改约","err");return;}
+  b.status="已通过";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();b.reason="";
   var room2=roomById(b.roomId);
-  var actionTxt=b.status==="已通过"?"已通过":"已驳回";
-  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" "+actionTxt+(b.reason?"（"+b.reason+"）":"")+"。"};
+  var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已通过。"};
   DB.notices.unshift(nt);
-  save();toast(actionTxt+"，通知已推送","ok");render();
+  save();toast("已通过，通知已推送","ok");render();
   cloudUpsert([b],[nt]);
 };
+/* 驳回/撤销弹窗（页面内弹窗，不依赖浏览器原生 prompt，兼容嵌入式浏览器） */
+function openRejectModal(b){
+  var isRevoke=b.status==="已通过";
+  var room=roomById(b.roomId);
+  var m=document.createElement("div");m.className="modal-mask";
+  m.innerHTML='<div class="modal" style="max-width:400px"><h3>'+(isRevoke?"撤销已通过的预约":"驳回预约申请")+'</h3>'+
+    '<p class="muted" style="margin-bottom:12px;line-height:1.9">'+esc(b.className+" · "+b.applicant+"<br>"+fmtDate(b.date)+"「"+(room?room.name:"")+"」"+slotNames(b.slots))+'</p>'+
+    '<textarea id="rejReason" rows="3" placeholder="'+(isRevoke?"撤销原因（可选）":"驳回原因（必填）")+'" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;outline:none;resize:vertical;font-family:inherit"></textarea>'+
+    '<div id="rejErr" style="color:var(--red);font-size:12.5px;min-height:18px;margin-top:6px"></div>'+
+    '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px"><button class="btn" id="rejCancel">取消</button><button class="btn btn-danger" id="rejOk">'+(isRevoke?"确认撤销":"确认驳回")+'</button></div></div>';
+  document.getElementById("modalHost").appendChild(m);
+  var ta=m.querySelector("#rejReason");setTimeout(function(){ta.focus();},40);
+  m.querySelector("#rejCancel").onclick=function(){m.remove();};
+  m.onclick=function(e){if(e.target===m)m.remove();};
+  function submit(){
+    var reason=ta.value.trim();
+    if(!isRevoke&&!reason){m.querySelector("#rejErr").textContent="驳回必须填写原因，便于申请人改期重约";ta.focus();return;}
+    m.remove();
+    b.status="已驳回";b.reason=reason||"管理员撤销";b.decidedBy="管理员";b.decidedAt=todayStr()+" "+nowTime();
+    var room2=roomById(b.roomId);
+    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:b.sno||"admin",text:"【审批结果】"+b.className+" "+b.applicant+" 申请的 "+fmtDate(b.date)+"「"+room2.name+"」"+slotNames(b.slots)+" 已驳回（"+b.reason+"）。"};
+    DB.notices.unshift(nt);
+    save();toast("已驳回，通知已推送","ok");render();
+    cloudUpsert([b],[nt]);
+  }
+  m.querySelector("#rejOk").onclick=submit;
+  ta.onkeydown=function(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();submit();}};
+}
+window.openRejectModal=openRejectModal;
 
 /* ================= 视图：统计复盘 ================= */
 function vStats(c){
@@ -844,16 +888,17 @@ function vStats(c){
 /* ================= 视图：通知中心 ================= */
 function vNotice(c){
   var wrap=document.createElement("div");
+  var list=DB.notices.filter(noticeVisible);
   wrap.innerHTML='<div class="card">'+
-    '<div class="section-title" style="padding:16px 20px 0">通知中心 <span class="hint">预约提交 / 审批结果 / 取消，全流程自动推送</span>'+
+    '<div class="section-title" style="padding:16px 20px 0">通知中心 <span class="hint">'+(role==="admin"?"全部通知（含各学生申请与结果）":"仅显示与您相关的通知")+'</span>'+
     '<button class="btn btn-sm" style="margin-left:auto" onclick="readAll()">全部标为已读</button></div>'+
-    '<div id="noticeList">'+(DB.notices.length?DB.notices.map(function(n){
+    '<div id="noticeList">'+(list.length?list.map(function(n){
       return '<div class="notice-item'+(n.read?"":" unread")+'" onclick="readOne(\''+n.id+'\')"><span class="dot'+(n.read?" read":"")+'"></span><div><div class="nt">'+esc(n.text)+'</div><div class="notice-time">'+esc(n.time)+'</div></div></div>';
     }).join(""):'<div class="empty">暂无通知</div>')+'</div></div>';
   c.appendChild(wrap);
 }
-window.readOne=function(id){DB.notices.forEach(function(n){if(n.id===id)n.read=true;});save();render();};
-window.readAll=function(){DB.notices.forEach(function(n){n.read=true;});save();toast("已全部标记为已读","ok");render();};
+window.readOne=function(id){DB.notices.forEach(function(n){if(n.id===id&&noticeVisible(n))n.read=true;});save();render();};
+window.readAll=function(){DB.notices.forEach(function(n){if(noticeVisible(n))n.read=true;});save();toast("已全部标记为已读","ok");render();};
 
 /* ================= 视图：数据管理 ================= */
 function vData(c){
