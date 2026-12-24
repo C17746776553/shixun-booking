@@ -352,7 +352,7 @@ var roomById=function(id){for(var i=0;i<DB.rooms.length;i++)if(DB.rooms[i].id===
 /* ================= 渲染框架 ================= */
 var role="student", view="rooms", filterStatus="全部", draft={roomId:"",date:"",slots:[]};
 var PAGES=[ ["dashboard","总览看板"],["rooms","实训室目录"],["booking","发起预约"],["mine","我的预约"],["manage","审批中心"],["stats","统计复盘"],["notice","通知中心"],["data","数据管理"] ];
-var ADMIN_ONLY={manage:1,dashboard:1};
+var ADMIN_ONLY={manage:1,dashboard:1,stats:1};
 var STUDENT_ONLY={booking:1,mine:1};
 
 document.getElementById("todayLabel").textContent="今天是 "+fmtDate(todayStr())+" 星期"+weekday(todayStr());
