@@ -162,6 +162,10 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px}
 .two-col{display:grid;grid-template-columns:1.15fr .85fr;gap:16px}
 @media (max-width:900px){.layout{grid-template-columns:1fr}.sidebar{position:static;height:auto;flex-direction:row;align-items:center;overflow-x:auto;padding:10px}.brand{border:none;margin:0;padding:0 10px 0 0}.nav{flex-direction:row}.nav-item{white-space:nowrap}.side-foot{display:none}.kpi-grid{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}}
 .muted{color:var(--ink3);font-size:12px}
+.rej-quick{display:flex;flex-wrap:wrap;gap:7px;padding:2px 0}
+.rej-tag{border:1px solid var(--line);background:#fcfdfc;border-radius:16px;padding:4px 12px;font-size:12px;color:var(--ink2);line-height:1.5;transition:all .12s}
+.rej-tag:hover{border-color:var(--red);color:var(--red)}
+.rej-tag.on{background:var(--red-soft);border-color:var(--red);color:var(--red);font-weight:600}
 .pill-tabs{display:flex;gap:6px;flex-wrap:wrap}
 .pill{border:1px solid var(--line);background:var(--card);border-radius:16px;padding:3px 13px;font-size:12.5px;color:var(--ink2)}
 .pill.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
@@ -806,17 +810,42 @@ window.decide=function(id,ok){
   cloudUpsert([b],[nt]);
 };
 /* 驳回/撤销弹窗（页面内弹窗，不依赖浏览器原生 prompt，兼容嵌入式浏览器） */
+var REJECT_PRESET_REJECT=[
+  "与教学计划安排冲突，请改期",
+  "该时段已有其他班级实训，请更换时段",
+  "实训室设备维护中，本周暂停开放",
+  "申请信息不完整，请补充用途说明后重新提交",
+  "使用人数超出实训室容量，请调整或更换更大场地"
+];
+var REJECT_PRESET_REVOKE=[
+  "实训室临时检修，撤销本次预约",
+  "教学检查占用场地，望配合改期",
+  "场地调度调整，请联系管理员改约"
+];
 function openRejectModal(b){
   var isRevoke=b.status==="已通过";
+  var preset=isRevoke?REJECT_PRESET_REVOKE:REJECT_PRESET_REJECT;
   var room=roomById(b.roomId);
   var m=document.createElement("div");m.className="modal-mask";
-  m.innerHTML='<div class="modal" style="max-width:400px"><h3>'+(isRevoke?"撤销已通过的预约":"驳回预约申请")+'</h3>'+
-    '<p class="muted" style="margin-bottom:12px;line-height:1.9">'+esc(b.className+" · "+b.applicant+"<br>"+fmtDate(b.date)+"「"+(room?room.name:"")+"」"+slotNames(b.slots))+'</p>'+
-    '<textarea id="rejReason" rows="3" placeholder="'+(isRevoke?"撤销原因（可选）":"驳回原因（必填）")+'" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;outline:none;resize:vertical;font-family:inherit"></textarea>'+
+  m.innerHTML='<div class="modal" style="max-width:440px"><h3>'+(isRevoke?"撤销已通过的预约":"驳回预约申请")+'</h3>'+
+    '<p class="muted" style="margin-bottom:12px;line-height:1.9">'+esc(b.className+" · "+b.applicant)+"<br>"+esc(fmtDate(b.date)+"「"+(room?room.name:"")+"」"+slotNames(b.slots))+'</p>'+
+    '<div id="rejQuick" class="rej-quick">'+preset.map(function(p,i){return '<button type="button" class="rej-tag" data-i="'+i+'">'+esc(p)+'</button>';}).join("")+'</div>'+
+    '<textarea id="rejReason" rows="3" placeholder="'+(isRevoke?"撤销原因（可选，可点上方快捷语）":"驳回原因（必填，可点上方快捷语）")+'" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-size:14px;outline:none;resize:vertical;font-family:inherit;margin-top:4px"></textarea>'+
     '<div id="rejErr" style="color:var(--red);font-size:12.5px;min-height:18px;margin-top:6px"></div>'+
     '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px"><button class="btn" id="rejCancel">取消</button><button class="btn btn-danger" id="rejOk">'+(isRevoke?"确认撤销":"确认驳回")+'</button></div></div>';
   document.getElementById("modalHost").appendChild(m);
   var ta=m.querySelector("#rejReason");setTimeout(function(){ta.focus();},40);
+  // 快捷语：点击填入（再点同一条取消填入；选其他条切换），也支持在文本后追加场景
+  m.querySelectorAll(".rej-tag").forEach(function(btn){
+    btn.onclick=function(){
+      var txt=preset[+btn.getAttribute("data-i")];
+      if(btn.classList.contains("on")){btn.classList.remove("on");ta.value="";return;}
+      m.querySelectorAll(".rej-tag").forEach(function(x){x.classList.remove("on");});
+      btn.classList.add("on");
+      ta.value=txt;ta.focus();
+    };
+  });
+  ta.oninput=function(){m.querySelectorAll(".rej-tag").forEach(function(x){x.classList.remove("on");});};
   m.querySelector("#rejCancel").onclick=function(){m.remove();};
   m.onclick=function(e){if(e.target===m)m.remove();};
   function submit(){
