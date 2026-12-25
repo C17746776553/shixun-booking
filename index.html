@@ -650,7 +650,7 @@ function vBooking(c){
       '<div class="form-item"><label>实训室 <span class="req">*</span></label><select id="fRoom"><option value="">请选择实训室</option>'+
         DB.rooms.filter(function(r){return r.status==="可用";}).map(function(r){return '<option value="'+r.id+'"'+(draft.roomId===r.id?" selected":"")+'>'+esc(r.name)+'（容纳'+r.capacity+'人 · '+esc(r.type)+'）</option>';}).join("")+'</select></div>'+
       '<div class="form-item"><label>预约日期 <span class="req">*</span> <span class="muted">（明日起 14 天内）</span></label><input type="date" id="fDate" min="'+addDays(todayStr(),1)+'" max="'+addDays(todayStr(),14)+'" value="'+draft.date+'"></div>'+
-      '<div class="form-item"><label>班级 <span class="req">*</span></label><input id="fClass" placeholder="如：24级软件技术1班" value="'+esc(draft.className||"")+'"></div>'+
+      '<div class="form-item"><label>班级 <span class="req">*</span></label><select id="fClass"><option value="">请选择班级</option>'+(function(){var seen={},arr=[];(DB.teachers||[]).forEach(function(t){t.classes.forEach(function(c){if(!seen[c]){seen[c]=1;arr.push(c);}});});return arr.map(function(c){return '<option value="'+esc(c)+'"'+(draft.className===c?" selected":"")+'>'+esc(c)+'</option>';}).join("");})()+'</select></div>'+
       '<div class="form-item"><label>申请人 <span class="req">*</span> <span class="muted">（学生默认为本人学号，可改为姓名）</span></label><input id="fApplicant" placeholder="如：班长-周雨" value="'+esc(draft.applicant||"")+'"></div>'+
       '<div class="form-item"><label>使用人数 <span class="req">*</span> <span class="muted" id="capHint"></span></label><input type="number" id="fNum" min="1" placeholder="不超过实训室容量" value="'+(draft.headcount||"")+'"></div>'+
       '<div class="form-item"><label>用途说明 <span class="req">*</span></label><input id="fPurpose" placeholder="如：Java程序设计上机实训" value="'+esc(draft.purpose||"")+'"></div>'+
@@ -700,7 +700,7 @@ function vBooking(c){
   }
   fRoom.onchange=function(){draft.roomId=fRoom.value;capHint();renderSlots();renderOcc();};
   fDate.onchange=function(){draft.date=fDate.value;renderSlots();renderOcc();};
-  wrap.querySelector("#fClass").oninput=function(){draft.className=this.value;};
+  wrap.querySelector("#fClass").onchange=function(){draft.className=this.value;};
   wrap.querySelector("#fPurpose").oninput=function(){draft.purpose=this.value;};
   wrap.querySelector("#fNum").oninput=function(){draft.headcount=this.value;};
   wrap.querySelector("#fApplicant").oninput=function(){draft.applicant=this.value;renderSlots();};
