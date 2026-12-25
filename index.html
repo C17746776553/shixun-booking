@@ -746,7 +746,8 @@ function vBooking(c){
     if(dup){DB.stats.conflicts=(DB.stats.conflicts||0)+1;save();return fail("请勿重复提交：您在本实训室相同时段已有进行中的预约");}
     // ---- 通过校验，落库 ----
     var bk={id:uid(),sno:(role==="student"&&session)?session.sno:"",roomId:roomId,date:date,slots:draft.slots.slice(),className:cls,applicant:ap,purpose:pur,headcount:num,status:"待审批",createdAt:todayStr()+" "+nowTime(),decidedBy:"",decidedAt:"",reason:""};
-    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:"admin",text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请管理员审批。"};
+    var tch0=teacherOfClass(cls);
+    var nt={id:uid(),time:todayStr()+" "+nowTime(),read:false,target:"admin",cc:tch0?["teacher:"+tch0.phone]:[],text:"【新预约】"+cls+" "+ap+" 申请 "+fmtDate(date)+"「"+room.name+"」"+slotNames(bk.slots)+"（"+pur+"），请审批。"};
     DB.bookings.push(bk);
     DB.notices.unshift(nt);
     save();toast("预约提交成功！已锁定时段，等待管理员审批","ok");
